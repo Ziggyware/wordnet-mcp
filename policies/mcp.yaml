@@ -1,0 +1,30 @@
+# AgentGovernance policy for dolma-semantic (loaded only with --governed).
+# UNVERIFIED SCHEMA: written against the documented rule shape (name / effect /
+# conditions / priority / rate expressions). Validate on first --governed run;
+# startup scanning is fail-closed, so a schema error stops the server visibly.
+policies:
+  - name: dolma-semantic-default
+    rules:
+      # All tools here are read-only lexical/embedding lookups except
+      # index_document (in-memory only). Default posture: allow.
+      - name: allow-lexical-tools
+        effect: allow
+        priority: 10
+        conditions:
+          tool_name: "*"
+
+      # semantic_wordnet_search is a full-scan embed of every synset — the one
+      # genuinely expensive call. Rate-limit rather than deny.
+      - name: rate-limit-full-scan
+        effect: allow
+        priority: 100
+        rate_limit: "10/minute"
+        conditions:
+          tool_name: "semantic_wordnet_search"
+
+      - name: rate-limit-expansion
+        effect: allow
+        priority: 100
+        rate_limit: "60/minute"
+        conditions:
+          tool_name: "semantic_expand_text"
