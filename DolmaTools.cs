@@ -77,7 +77,7 @@ public sealed class DolmaTools
     {
         if (string.IsNullOrWhiteSpace(text)) return Err("BAD_ARGS", "text is required");
         lock (EngineGate.Lock)
-            return Ok(new { dim = 300, vector = _engine.EmbedText(text).ToManagedArray() });
+            return Ok(new { dim = LatentDim.Dolma, vector = _engine.EmbedText(text).ToManagedArray() });
     }
 
     [McpServerTool(Name = "semantic_analogy")]
@@ -254,6 +254,6 @@ public sealed class DolmaTools
     public object IndexStatus()
     {
         lock (EngineGate.Lock)
-            return Ok(new { ready = IndexState.Ready, entries = _engine.Index.Count, model = "dolma-300", dim = 300 });
+            return Ok(new { ready = IndexState.Ready, entries = _engine.Index.Count, model = "dolma-300", dim = LatentDim.Dolma });
     }
 }

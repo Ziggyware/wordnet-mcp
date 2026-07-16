@@ -9,7 +9,10 @@ namespace WordNetMcp.Mcp;
 public sealed class McpToolRegistry
 {
     private readonly Dictionary<string, ToolEntry> _tools = new();
-
+    private static readonly JsonSerializerOptions ArgOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
     public void Register<TArg>(
         string name,
         string description,
@@ -18,7 +21,7 @@ public sealed class McpToolRegistry
     {
         _tools[name] = new ToolEntry(name, description,
             schema,
-            argsNode => handler(argsNode.Deserialize<TArg>())
+            argsNode => handler(argsNode.Deserialize<TArg>(ArgOptions))
         );
     }
 

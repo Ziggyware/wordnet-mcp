@@ -40,8 +40,8 @@ public static class Program
                 lock (embedLock)
                 {
                     var v = dolma.EmbedSentence(text);
-                    double* ptr = (double*)NativeMemory.AlignedAlloc(300 * sizeof(double), 64);
-                    Buffer.MemoryCopy(v.Ptr, ptr, 300 * sizeof(double), 300 * sizeof(double));
+                    double* ptr = (double*)NativeMemory.AlignedAlloc(LatentDim.Dolma * sizeof(double), 64);
+                    Buffer.MemoryCopy(v.Ptr, ptr, LatentDim.Dolma * sizeof(double), LatentDim.Dolma * sizeof(double));
                     return new VectorBufferPointer(ptr);
                 }
             }

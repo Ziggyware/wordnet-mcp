@@ -38,7 +38,7 @@ public sealed class DolmaSortedIndex : IDisposable
 
         if (File.Exists(IndexPath) && File.Exists(VectorPath))
         {
-            LoadIndex();
+            TryLoadIndex();
         }
         else
         {
@@ -161,41 +161,53 @@ public sealed class DolmaSortedIndex : IDisposable
         using var fs = new FileStream(IndexPath, FileMode.Create, FileAccess.Write);
         using var bw = new BinaryWriter(fs, Encoding.UTF8);
 
+        var srcInfo = new FileInfo(TxtPath);
+        bw.Write(srcInfo.Length);
+        bw.Write(srcInfo.LastWriteTimeUtc.Ticks);
+
         bw.Write(Dim);
         bw.Write(_tokens.Count);
-
         for (int i = 0; i < _tokens.Count; i++)
         {
-            var token = _tokens[i];
-            var idx = _vectorIndex[i];
-
-            var bytes = Encoding.UTF8.GetBytes(token);
+            var bytes = Encoding.UTF8.GetBytes(_tokens[i]);
             bw.Write((ushort)bytes.Length);
             bw.Write(bytes);
-            bw.Write(idx);
+            bw.Write(_vectorIndex[i]);
         }
     }
 
-    private void LoadIndex()
+    private bool TryLoadIndex()
     {
-        using var fs = new FileStream(IndexPath, FileMode.Open, FileAccess.Read);
-        using var br = new BinaryReader(fs, Encoding.UTF8);
-
-        Dim = br.ReadInt32();
-        int count = br.ReadInt32();
-
-        _tokens.Clear();
-        _vectorIndex.Clear();
-
-        for (int i = 0; i < count; i++)
+        try
         {
-            ushort len = br.ReadUInt16();
-            var bytes = br.ReadBytes(len);
-            string token = Encoding.UTF8.GetString(bytes);
-            int idx = br.ReadInt32();
+            using var fs = new FileStream(IndexPath, FileMode.Open, FileAccess.Read);
+            using var br = new BinaryReader(fs, Encoding.UTF8);
 
-            _tokens.Add(token);
-            _vectorIndex.Add(idx);
+            long savedLength = br.ReadInt64();
+            long savedTicks = br.ReadInt64();
+
+            var srcInfo = new FileInfo(TxtPath);
+            if (srcInfo.Length != savedLength || srcInfo.LastWriteTimeUtc.Ticks != savedTicks)
+                return false; // source corpus changed since this cache was built
+
+            Dim = br.ReadInt32();
+            int count = br.ReadInt32();
+
+            _tokens.Clear();
+            _vectorIndex.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                ushort len = br.ReadUInt16();
+                string token = Encoding.UTF8.GetString(br.ReadBytes(len));
+                int idx = br.ReadInt32();
+                _tokens.Add(token);
+                _vectorIndex.Add(idx);
+            }
+            return true;
+        }
+        catch
+        {
+            return false; // truncated/corrupt/old-format cache → rebuild
         }
     }
 

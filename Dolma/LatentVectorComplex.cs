@@ -36,7 +36,7 @@ internal static class FmaExtensions
 
 public unsafe readonly record struct LatentVectorComplex : IDisposable
 {
-    private const int Dimensions = 300;
+    private const int Dimensions = LatentDim.Dolma;
     private const int MemorySize = Dimensions * sizeof(double);
 
     public readonly LatentVector Real;

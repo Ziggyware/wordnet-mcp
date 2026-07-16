@@ -1461,26 +1461,43 @@ public sealed partial class SemanticEngine
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public unsafe IEnumerable<LatentVector> SemanticGeodesic(string a, string b, int steps)
     {
-        VectorBufferPointer pA;
-        VectorBufferPointer pB;
-        unsafe
+        VectorBufferPointer pA = null;
+        VectorBufferPointer pB = null;
+        try
         {
-            pA = LatentManifoldOperators.EmbedTextProvider(a);
-            pB = LatentManifoldOperators.EmbedTextProvider(b);
-        }
-        double stepRecip = 1.0 / steps;
-
-        for (int step = 0; step <= steps; step++)
-        {
-            double t = step * stepRecip;
-            var r = new LatentVector(); // Allocation remains safe and 64-byte aligned
             unsafe
             {
-                // Delegate vectorization logic to an isolated unsafe execution block
-                LatentVector.ComputeGeodesicStepInternal(pA, pB, r.Ptr, t);
+                pA = LatentManifoldOperators.EmbedTextProvider(a);
+                pB = LatentManifoldOperators.EmbedTextProvider(b);
             }
-            r.NormalizeInPlace();
-            yield return r;
+            double stepRecip = 1.0 / steps;
+
+            for (int step = 0; step <= steps; step++)
+            {
+                double t = step * stepRecip;
+                var r = new LatentVector(); // Allocation remains safe and 64-byte aligned
+                unsafe
+                {
+                    // Delegate vectorization logic to an isolated unsafe execution block
+                    LatentVector.ComputeGeodesicStepInternal(pA, pB, r.Ptr, t);
+                }
+                r.NormalizeInPlace();
+                yield return r;
+            }
+        }
+        finally
+        {
+            unsafe
+            {
+                if (pA != null)
+                {
+                    NativeMemory.AlignedFree(pA.Ptr);
+                }
+                if (pB != null)
+                {
+                    NativeMemory.AlignedFree(pB.Ptr);
+                }
+            }
         }
     }
 
@@ -1525,13 +1542,10 @@ public sealed partial class SemanticEngine
         return s;
     }
 
-    public static bool DebugMode = true;
+    public static bool DebugMode = false;
 
     public string SemanticExpandText(string text, ExpansionConfig cfg)
     {
-        if (text.EqualsEx("explore semantic relations"))
-        {
-        }
         if (DebugMode)
         {
             $"{DebugUtil.GetMemberName()}({text},{cfg})".OutputDebug();
@@ -1576,22 +1590,6 @@ public sealed partial class SemanticEngine
 
             ($"ApplySyntacticPlacement: {before}={tokens[idx]}").OutputDebug();
 
-            string expansion = string.Join(" ", neighbors);
-            var beforeExpansion = tokens[idx];
-
-            tokens[idx] = cfg.Placement switch
-            {
-                ExpansionPlacement.Inline => $"{token} {expansion}",
-                ExpansionPlacement.Prepend => $"{expansion} {token}",
-                ExpansionPlacement.Parenthetical => $"{token} ({expansion})",
-                ExpansionPlacement.CommaSeparated => $"{token}, {expansion}",
-                ExpansionPlacement.MultiPhrase => $"{token} — {expansion}",
-                _ => $"{token} {expansion}"
-            };
-
-
-
-            ($"Expansion: {beforeExpansion}={tokens[idx]}").OutputDebug();
         }
 
         var ret = string.Join(" ", tokens.Select(x =>
@@ -1682,33 +1680,29 @@ public sealed partial class SemanticEngine
     {
         var pos = GuessPos(token);
 
-        // Adjectives before nouns
+        List<string> hoisted;
         if (pos == WnPos.Noun)
-        {
-            var adjs = neighbors.Where(w => GuessPos(w) == WnPos.Adjective).ToList();
-            if (adjs.Count > 0)
-                return $"{string.Join(" ", adjs)} {token}";
-        }
+            hoisted = neighbors.Where(w => GuessPos(w) == WnPos.Adjective).ToList();
+        else if (pos == WnPos.Verb || pos == WnPos.Adjective)
+            hoisted = neighbors.Where(w => GuessPos(w) == WnPos.Adverb).ToList();
+        else
+            hoisted = new List<string>();
 
-        // Adverbs before verbs/adjectives
-        if (pos == WnPos.Verb || pos == WnPos.Adjective)
-        {
-            var advs = neighbors.Where(w => GuessPos(w) == WnPos.Adverb).ToList();
-            if (advs.Count > 0)
-                return $"{string.Join(" ", advs)} {token}";
-        }
+        var remainder = neighbors.Except(hoisted, StringComparer.OrdinalIgnoreCase).ToList();
+        string head = hoisted.Count > 0 ? $"{string.Join(" ", hoisted)} {token}" : token;
 
-        // Default: use your existing placement
-        string expansion = string.Join(" ", neighbors);
+        if (remainder.Count == 0)
+            return head;
 
+        string expansion = string.Join(" ", remainder);
         return cfg.Placement switch
         {
-            ExpansionPlacement.Inline => $"{token} {expansion}",
-            ExpansionPlacement.Prepend => $"{expansion} {token}",
-            ExpansionPlacement.Parenthetical => $"{token} ({expansion})",
-            ExpansionPlacement.CommaSeparated => $"{token}, {expansion}",
-            ExpansionPlacement.MultiPhrase => $"{token} — {expansion}",
-            _ => $"{token} {expansion}"
+            ExpansionPlacement.Inline => $"{head} {expansion}",
+            ExpansionPlacement.Prepend => $"{expansion} {head}",
+            ExpansionPlacement.Parenthetical => $"{head} ({expansion})",
+            ExpansionPlacement.CommaSeparated => $"{head}, {expansion}",
+            ExpansionPlacement.MultiPhrase => $"{head} — {expansion}",
+            _ => $"{head} {expansion}"
         };
     }
 

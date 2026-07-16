@@ -18,11 +18,11 @@ public static class LatentVectorExtensions
 {
     public static double[] ToManagedArray(this LatentVector v)
     {
-        var arr = new double[300];
+        var arr = new double[LatentDim.Dolma];
         unsafe
         {
             fixed (double* p = arr)
-                NativeMemory.Copy(v.Ptr, p, 300 * sizeof(double));
+                NativeMemory.Copy(v.Ptr, p, LatentDim.Dolma * sizeof(double));
         }
         return arr;
     }
@@ -34,147 +34,23 @@ public static class LatentVectorExtensions
 
 
 }
-public unsafe static class VectorEngineDouble
-{
-    private const int VectorSize256 = 4; // Vector256 holds exactly 4 doubles (64 bits * 4 = 256 bits)
-    private const int UnrollFactor = 4;  // 4x unrolling matches the execution pipeline depth for 64-bit FMA
-
-
-    /// <summary>
-    /// Computes dot product for 300-dimensional double-precision embedding vectors.
-    /// Requirements: Input pointers must be 64-byte aligned via NativeMemory.AlignedAlloc.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static double ComputeDotProduct300(double* a, double* b)
-    {
-        // 300 dimensions / 4 doubles per register = 75 register loads total.
-        // Unroll factor of 4 processes 16 doubles (128 bytes) per main loop iteration.
-        // 300 = (16 * 18) + 12. Main loop runs 18 times, processing 288 elements.
-
-        Vector256<double> acc0 = Vector256<double>.Zero;
-        Vector256<double> acc1 = Vector256<double>.Zero;
-        Vector256<double> acc2 = Vector256<double>.Zero;
-        Vector256<double> acc3 = Vector256<double>.Zero;
-
-        int i = 0;
-
-        // Main vectorized loop: 18 iterations x 16 elements = 288 elements
-        for (; i < 288; i += 16)
-        {
-            // Prefetch lines (64 bytes each). i + 32 elements = 256 bytes ahead.
-            System.Runtime.Intrinsics.X86.Avx.Prefetch0(a + i + 32);
-            System.Runtime.Intrinsics.X86.Avx.Prefetch0(b + i + 32);
-
-            // AVX2 Aligned Loads + FMA3
-            acc0 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i), Avx.LoadAlignedVector256(b + i), acc0);
-            acc1 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 4), Avx.LoadAlignedVector256(b + i + 4), acc1);
-            acc2 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 8), Avx.LoadAlignedVector256(b + i + 8), acc2);
-            acc3 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 12), Avx.LoadAlignedVector256(b + i + 12), acc3);
-        }
-
-        // Collapse 4 registers down to 1
-        Vector256<double> finalVector = Avx.Add(Avx.Add(acc0, acc1), Avx.Add(acc2, acc3));
-
-        // Remainder Vectorization: Handle the remaining 12 elements (300 - 288)
-        // 12 elements fit perfectly into exactly 3 more Vector256<double> registers. No scalar loop required.
-        Vector256<double> r0 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + 288), Avx.LoadAlignedVector256(b + 288), finalVector);
-        Vector256<double> r1 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + 292), Avx.LoadAlignedVector256(b + 292), Vector256<double>.Zero);
-        Vector256<double> r2 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + 296), Avx.LoadAlignedVector256(b + 296), Vector256<double>.Zero);
-
-        finalVector = Avx.Add(r0, Avx.Add(r1, r2));
-
-        // High-performance horizontal fold for double precision
-        // Extract lower and upper 128-bit paths (2 doubles each)
-        Vector128<double> low = finalVector.GetLower();
-        Vector128<double> high = finalVector.GetUpper();
-        Vector128<double> sum = Sse2.Add(low, high);
-
-        // Shuffle the 2 remaining double slots and add
-        Vector128<double> shuffled = Sse2.Shuffle(sum, sum, 0b01);
-        sum = Sse2.Add(sum, shuffled);
-
-        return sum.ToScalar();
-    }
-}
-
-public unsafe static class VectorEngineFloat
-{
-    const int VectorSize256 = 8; // 8 floats per Vector256
-    const int UnrollFactor = 8;  // 8x unrolling to saturate execution ports
-
-    /// <summary>
-    /// Apex CPU Dot Product implementation.
-    /// Prerequisites: Input pointers MUST be 64-byte aligned via NativeMemory.AlignedAlloc 
-    /// to guarantee zero cache-line splits and enable VMOVAPS.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    public static unsafe float ComputeDotProduct300(float* a, float* b, int length)
-    {
-        // Technique 1: FMA3 + 8-Way ILP Interleaving to hide FMA latency cycles
-        int step = VectorSize256 * UnrollFactor; // 64 floats processed per loop
-        int iterations = length & ~(step - 1);  // Fast mask for multiples of 64
-
-        Vector256<float> acc0 = Vector256<float>.Zero;
-        Vector256<float> acc1 = Vector256<float>.Zero;
-        Vector256<float> acc2 = Vector256<float>.Zero;
-        Vector256<float> acc3 = Vector256<float>.Zero;
-        Vector256<float> acc4 = Vector256<float>.Zero;
-        Vector256<float> acc5 = Vector256<float>.Zero;
-        Vector256<float> acc6 = Vector256<float>.Zero;
-        Vector256<float> acc7 = Vector256<float>.Zero;
-
-        int i = 0;
-        for (; i < iterations; i += step)
-        {
-            // Technique 2: Software Prefetching via T0 hint (L1 cache allocation)
-            // Lookahead distance calibrated for sequential high-dimensional embedding spaces
-            Avx.Prefetch0(a + i + 128);
-            Avx.Prefetch0(b + i + 128);
-
-            // Technique 3: Direct Hardware Intrinsics bypassing managed overhead
-            // Merges multiplication and addition into a single CPU cycle per register
-            acc0 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i), Avx.LoadAlignedVector256(b + i), acc0);
-            acc1 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 8), Avx.LoadAlignedVector256(b + i + 8), acc1);
-            acc2 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 16), Avx.LoadAlignedVector256(b + i + 16), acc2);
-            acc3 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 24), Avx.LoadAlignedVector256(b + i + 24), acc3);
-            acc4 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 32), Avx.LoadAlignedVector256(b + i + 32), acc4);
-            acc5 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 40), Avx.LoadAlignedVector256(b + i + 40), acc5);
-            acc6 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 48), Avx.LoadAlignedVector256(b + i + 48), acc6);
-            acc7 = Fma.MultiplyAdd(Avx.LoadAlignedVector256(a + i + 56), Avx.LoadAlignedVector256(b + i + 56), acc7);
-        }
-
-        // Tree-reduction of accumulation registers to prevent internal stalls
-        Vector256<float> sum0 = Avx.Add(Avx.Add(acc0, acc1), Avx.Add(acc2, acc3));
-        Vector256<float> sum1 = Avx.Add(Avx.Add(acc4, acc5), Avx.Add(acc6, acc7));
-        Vector256<float> finalVector = Avx.Add(sum0, sum1);
-
-        // Fast horizontal fold using SSE shuffles
-        Vector128<float> low = finalVector.GetLower();
-        Vector128<float> high = finalVector.GetUpper();
-        Vector128<float> folded = Sse.Add(low, high);
-        folded = Sse.Add(folded, Sse.Shuffle(folded, folded, 0b01_00_11_10));
-        folded = Sse.Add(folded, Sse.Shuffle(folded, folded, 0b10_11_00_01));
-
-        float result = folded.ToScalar();
-
-        // Remainder loop handles dimensions not perfectly divisible by 64
-        for (; i < length; i++)
-        {
-            result += a[i] * b[i];
-        }
-
-        return result;
-    }
-}
-
 public static class LatentDim
 {
     public const int Dolma = 300;
 }
-
+// LatentVector.cs
 public unsafe readonly record struct LatentVector : IDisposable
 {
-    private const int Dimensions = 300;
+    static LatentVector()
+    {
+        if (!Avx2.IsSupported || !Fma.IsSupported || !Sse2.IsSupported)
+            throw new PlatformNotSupportedException(
+                "LatentVector requires AVX2 + FMA3 + SSE2. This CPU does not " +
+                "support the required instruction set — the embedding engine " +
+                "cannot run here. (dolma-mcp has no scalar fallback path.)");
+    }
+    
+    private const int Dimensions = LatentDim.Dolma;
     private const int AlignmentBytes = 64; // Ensures VMOVAPS/VMOVAPS compatibility
     private const int MemorySize = Dimensions * sizeof(double); // Exactly 2400 bytes
 
@@ -186,8 +62,7 @@ public unsafe readonly record struct LatentVector : IDisposable
     public int Count => Dimensions;
 
     public static readonly LatentVector Zero = new LatentVector(0.0);
-    public bool IsZero => Dimensions == 0 ||
-        this.Length() < double.MinValue;
+    public bool IsZero => Dot(this) <= 1e-15;
 
     public static readonly LatentVector One = new LatentVector(1.0);
 
@@ -204,7 +79,7 @@ public unsafe readonly record struct LatentVector : IDisposable
     static readonly Random rand = new Random();
 
     public static LatentVector RandomUnit() => new LatentVector(
-        Enumerable.Range(0, 300).Select(x => rand.NextDouble() * 2.0 - 1.0).ToArray());
+        Enumerable.Range(0, LatentDim.Dolma).Select(x => rand.NextDouble() * 2.0 - 1.0).ToArray());
 
     public LatentVector(double scalar)
     {
@@ -247,10 +122,9 @@ public unsafe readonly record struct LatentVector : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public LatentVector(double[] source) : this()
     {
-        if (source.Length != 300)
-            throw new ArgumentException("Embedding array must be exactly 300 dimensions.");
+        if (source.Length != Dimensions)
+            throw new ArgumentException($"Embedding array must be exactly {Dimensions} dimensions.");
 
-        if (source.Length < Dimensions) throw new ArgumentException($"Source array must have at least {Dimensions} elements.");
         fixed (double* pSrc = source)
         {
             NativeMemory.Copy(pSrc, Ptr, MemorySize);
@@ -1323,7 +1197,7 @@ public unsafe readonly record struct LatentVector : IDisposable
         double sumP = 0;
 
         // Unrolled scalar transformation execution lane (Math.Pow has no clean 256-bit SIMD primitive equivalent)
-        for (int i = 0; i < 300; i++)
+        for (int i = 0; i < LatentDim.Dolma; i++)
         {
             sumP += Math.Pow(Math.Abs(srcA[i] - srcB[i]), p);
         }
